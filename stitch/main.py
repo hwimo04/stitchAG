@@ -1,298 +1,186 @@
+import heapq
+import json
+import os
 import time
-import random
-from typing import List, Optional, Dict, Any
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-
-app = FastAPI(
-    title="Dual Sorting Telemetry Engine",
-    description="Heap Sort & Counting Sort Step-by-Step Visualization API",
-    version="1.0.0"
-)
-
-# Enable CORS for Google Apps Script and local development
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-class SortRequest(BaseModel):
-    array: Optional[List[int]] = Field(default=None, description="Custom array to sort")
-    size: int = Field(default=24, ge=8, le=64, description="Array size if array is not provided")
-    min_val: int = Field(default=10, ge=1, le=500, description="Minimum value")
-    max_val: int = Field(default=99, ge=2, le=500, description="Maximum value")
+from datetime import datetime, timezone
+import functions_framework
 
 
-def generate_heap_sort_steps(arr: List[int]) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    a = arr.copy()
-    n = len(a)
-    steps = []
-    comparisons = 0
-    swaps = 0
-    start_time = time.perf_counter()
-
-    steps.append({
-        "step": 0,
-        "phase": "INIT",
-        "description": f"초기 상태 (N={n})",
-        "array": a.copy(),
-        "active_indices": [],
-        "heap_size": n,
-        "comparisons": comparisons,
-        "swaps": swaps,
-        "progress": 0.0,
-        "complexity_metric": 0
-    })
-
-    def heapify(size: int, root: int):
-        nonlocal comparisons, swaps
-        largest = root
-        left = 2 * root + 1
-        right = 2 * root + 2
-
-        if left < size:
-            comparisons += 1
-            if a[left] > a[largest]:
-                largest = left
-
-        if right < size:
-            comparisons += 1
-            if a[right] > a[largest]:
-                largest = right
-
-        if largest != root:
-            a[root], a[largest] = a[largest], a[root]
-            swaps += 1
-            steps.append({
-                "step": len(steps),
-                "phase": "HEAPIFY",
-                "description": f"Sift Down: index {root}({a[largest]}) ⇄ index {largest}({a[root]})",
-                "array": a.copy(),
-                "active_indices": [root, largest],
-                "heap_size": size,
-                "comparisons": comparisons,
-                "swaps": swaps,
-                "complexity_metric": comparisons + swaps
-            })
-            heapify(size, largest)
-
-    # 1. Build Max Heap
-    for i in range(n // 2 - 1, -1, -1):
-        heapify(n, i)
-        steps.append({
-            "step": len(steps),
-            "phase": "BUILD_HEAP",
-            "description": f"최대 힙 구성: 서브트리 루트 index {i} 힙화",
-            "array": a.copy(),
-            "active_indices": [i],
-            "heap_size": n,
-            "comparisons": comparisons,
-            "swaps": swaps,
-            "complexity_metric": comparisons + swaps
-        })
-
-    # 2. Extract elements from heap one by one
-    for i in range(n - 1, 0, -1):
-        a[0], a[i] = a[i], a[0]
-        swaps += 1
-        steps.append({
-            "step": len(steps),
-            "phase": "EXTRACT_MAX",
-            "description": f"최댓값(루트 {a[i]})을 정렬 위치 index {i}로 이동",
-            "array": a.copy(),
-            "active_indices": [0, i],
-            "heap_size": i,
-            "comparisons": comparisons,
-            "swaps": swaps,
-            "complexity_metric": comparisons + swaps
-        })
-        heapify(i, 0)
-
-    elapsed_ms = (time.perf_counter() - start_time) * 1000
-
-    steps.append({
-        "step": len(steps),
-        "phase": "COMPLETED",
-        "description": "힙 정렬 완료",
-        "array": a.copy(),
-        "active_indices": [],
-        "heap_size": 0,
-        "comparisons": comparisons,
-        "swaps": swaps,
-        "complexity_metric": comparisons + swaps
-    })
-
-    total_steps = max(1, len(steps) - 1)
-    for idx, s in enumerate(steps):
-        s["progress"] = round((idx / total_steps) * 100, 1)
-
-    metadata = {
-        "total_steps": len(steps),
-        "comparisons": comparisons,
-        "swaps": swaps,
-        "operations": comparisons + swaps,
-        "elapsed_ms": round(elapsed_ms, 3),
-        "time_complexity": "O(N log N)",
-        "space_complexity": "O(1) [In-place]"
+def make_json_response(data, status_code=200):
+    """한글이 깨지지 않도록 ensure_ascii=False와 CORS 헤더를 포함한 JSON 응답을 생성합니다."""
+    headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Content-Type": "application/json; charset=utf-8",
     }
-    return steps, metadata
+    return json.dumps(data, ensure_ascii=False), status_code, headers
 
 
-def generate_counting_sort_steps(arr: List[int]) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    a = arr.copy()
-    n = len(a)
-    steps = []
-    passes = 0
-    start_time = time.perf_counter()
-
-    min_val = min(a) if a else 0
-    max_val = max(a) if a else 0
-    k = max_val - min_val + 1
-
-    count = [0] * k
-    output = [0] * n
-
-    steps.append({
-        "step": 0,
-        "phase": "INIT",
-        "description": f"카운팅 테이블 초기화 (범위 {min_val}~{max_val}, K={k})",
-        "array": output.copy(),
-        "active_indices": [],
-        "count_table": {idx + min_val: 0 for idx in range(min(k, 10))},
-        "passes": 0,
-        "comparisons": 0,
-        "complexity_metric": 0
-    })
-
-    # 1. Frequency Count
-    for i in range(n):
-        val = a[i]
-        count[val - min_val] += 1
-        passes += 1
-        steps.append({
-            "step": len(steps),
-            "phase": "COUNT_FREQUENCY",
-            "description": f"빈도수 집계: 값 {val} 카운트 → {count[val - min_val]}회",
-            "array": output.copy(),
-            "active_indices": [i],
-            "current_val": val,
-            "count_table": {idx + min_val: count[idx] for idx in range(min(k, 10))},
-            "passes": passes,
-            "comparisons": 0,
-            "complexity_metric": passes
-        })
-
-    # 2. Prefix Sums (Cumulative count)
-    for i in range(1, k):
-        count[i] += count[i - 1]
-        passes += 1
-        if i % max(1, k // 4) == 0 or i == k - 1:
-            steps.append({
-                "step": len(steps),
-                "phase": "PREFIX_SUM",
-                "description": f"누적 도수 갱신: 값 {i + min_val}의 누적 위치 = {count[i]}",
-                "array": output.copy(),
-                "active_indices": [],
-                "count_table": {idx + min_val: count[idx] for idx in range(min(k, 10))},
-                "passes": passes,
-                "comparisons": 0,
-                "complexity_metric": passes
-            })
-
-    # 3. Placement in output array (stable backwards scan)
-    for i in range(n - 1, -1, -1):
-        val = a[i]
-        pos = count[val - min_val] - 1
-        output[pos] = val
-        count[val - min_val] -= 1
-        passes += 1
-        steps.append({
-            "step": len(steps),
-            "phase": "BUILD_OUTPUT",
-            "description": f"배치: 값 {val}을 정렬 배열 index {pos}에 저장",
-            "array": output.copy(),
-            "active_indices": [pos],
-            "current_val": val,
-            "count_table": {idx + min_val: count[idx] for idx in range(min(k, 10))},
-            "passes": passes,
-            "comparisons": 0,
-            "complexity_metric": passes
-        })
-
-    elapsed_ms = (time.perf_counter() - start_time) * 1000
-
-    steps.append({
-        "step": len(steps),
-        "phase": "COMPLETED",
-        "description": "도수 정렬 완료 (비교 연산 0회)",
-        "array": output.copy(),
-        "active_indices": [],
-        "count_table": {idx + min_val: count[idx] for idx in range(min(k, 10))},
-        "passes": passes,
-        "comparisons": 0,
-        "complexity_metric": passes
-    })
-
-    total_steps = max(1, len(steps) - 1)
-    for idx, s in enumerate(steps):
-        s["progress"] = round((idx / total_steps) * 100, 1)
-
-    metadata = {
-        "total_steps": len(steps),
-        "comparisons": 0,
-        "total_passes": passes,
-        "operations": passes,
-        "elapsed_ms": round(elapsed_ms, 3),
-        "time_complexity": "O(N + K)",
-        "space_complexity": f"O(K) [Auxiliary Table K={k}]"
-    }
-    return steps, metadata
+def manhattan(r1, c1, r2, c2):
+    """두 좌표 간의 맨해튼 거리(휴리스틱 h)를 계산합니다."""
+    return abs(r1 - r2) + abs(c1 - c2)
 
 
-@app.get("/")
-@app.get("/health")
-def health_check():
-    return {
-        "status": "online",
-        "service": "Dual Sorting Telemetry API",
-        "engine": "FastAPI",
-        "timestamp": time.time()
-    }
+def run_astar(rows, cols, walls, start, goal):
+    """4방향 이동(비용 1) 기반 A* 길찾기 알고리즘을 수행하고 탐색 과정을 반환합니다."""
+    t0 = time.perf_counter()
 
+    start_pos = (int(start[0]), int(start[1]))
+    goal_pos = (int(goal[0]), int(goal[1]))
+    wall_set = {(int(r), int(c)) for r, c in walls}
 
-@app.post("/api/sort")
-def sort_endpoint(req: SortRequest):
-    if req.array:
-        initial_array = req.array
-    else:
-        min_v = min(req.min_val, req.max_val)
-        max_v = max(req.min_val, req.max_val)
-        initial_array = [random.randint(min_v, max_v) for _ in range(req.size)]
+    # 시작점이나 도착점이 격자 범위를 벗어나거나 벽인 경우 탐색 불가
+    def in_bounds(r, c):
+        return 0 <= r < rows and 0 <= c < cols
 
-    heap_steps, heap_meta = generate_heap_sort_steps(initial_array)
-    counting_steps, counting_meta = generate_counting_sort_steps(initial_array)
-
-    return {
-        "status": "success",
-        "initial_array": initial_array,
-        "size": len(initial_array),
-        "min_value": min(initial_array),
-        "max_value": max(initial_array),
-        "heap_sort": {
-            "metadata": heap_meta,
-            "steps": heap_steps
-        },
-        "counting_sort": {
-            "metadata": counting_meta,
-            "steps": counting_steps
+    if (
+        not in_bounds(*start_pos)
+        or not in_bounds(*goal_pos)
+        or start_pos in wall_set
+        or goal_pos in wall_set
+    ):
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "found": False,
+            "path": [],
+            "pathLength": 0,
+            "visitedCount": 0,
+            "elapsedMs": elapsed_ms,
+            "steps": [],
         }
+
+    # Open List(최소 힙): (f, h, 삽입순서, r, c)
+    open_heap = []
+    seq = 0
+    start_h = manhattan(start_pos[0], start_pos[1], goal_pos[0], goal_pos[1])
+    heapq.heappush(open_heap, (start_h, start_h, seq, start_pos[0], start_pos[1]))
+
+    # 각 노드까지의 최소 이동 비용(g) 및 경로 역추적용 부모 노드 맵
+    g_score = {start_pos: 0}
+    parent = {}
+    closed = set()
+    steps = []
+
+    # 상, 하, 좌, 우 4방향 이동 벡터
+    directions = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+
+    found = False
+    path = []
+
+    while open_heap:
+        f, h, _, r, c = heapq.heappop(open_heap)
+        curr = (r, c)
+
+        # 이미 방문(Closed)했거나 더 좋은 경로로 갱신되어 오래된 힙 항목이면 건너뜀
+        if curr in closed:
+            continue
+        curr_g = g_score.get(curr, float("inf"))
+        if f - h > curr_g:
+            continue
+
+        closed.add(curr)
+        added = []
+
+        # 목표 지점 도달 시 부모 노드를 따라 최단 경로 역추적
+        if curr == goal_pos:
+            steps.append({
+                "current": [r, c],
+                "g": curr_g,
+                "h": h,
+                "f": f,
+                "added": [],
+            })
+            trace = curr
+            while trace is not None:
+                path.append([trace[0], trace[1]])
+                trace = parent.get(trace)
+            path.reverse()
+            found = True
+            break
+
+        # 인접 4방향 이웃 노드 탐색
+        for dr, dc in directions:
+            nr, nc = r + dr, c + dc
+            nxt = (nr, nc)
+
+            if not in_bounds(nr, nc) or nxt in wall_set or nxt in closed:
+                continue
+
+            tentative_g = curr_g + 1
+            if tentative_g < g_score.get(nxt, float("inf")):
+                g_score[nxt] = tentative_g
+                parent[nxt] = curr
+                nh = manhattan(nr, nc, goal_pos[0], goal_pos[1])
+                nf = tentative_g + nh
+                seq += 1
+                heapq.heappush(open_heap, (nf, nh, seq, nr, nc))
+                added.append([nr, nc, tentative_g, nh, nf])
+
+        # 현재 노드 탐색 상태 및 새로 Open에 추가/갱신된 이웃 목록 기록
+        steps.append({
+            "current": [r, c],
+            "g": curr_g,
+            "h": h,
+            "f": f,
+            "added": added,
+        })
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "found": found,
+        "path": path,
+        "pathLength": max(0, len(path) - 1) if found else 0,
+        "visitedCount": len(closed),
+        "elapsedMs": elapsed_ms,
+        "steps": steps,
     }
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
 
+@functions_framework.http
+def astar(request):
+    """Cloud Run(Functions Framework) HTTP 진입점 함수입니다."""
+    # CORS Preflight(OPTIONS) 요청 처리
+    if request.method == "OPTIONS":
+        cors_headers = {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Access-Control-Max-Age": "3600",
+        }
+        return ("", 204, cors_headers)
+
+    revision = os.environ.get("K_REVISION", "local")
+    service = os.environ.get("K_SERVICE", "astar-navigation")
+
+    # GET 요청: 서버 상태 확인용 JSON 반환
+    if request.method == "GET":
+        return make_json_response({
+            "status": "ok",
+            "service": service,
+            "revision": revision,
+            "algorithm": "A*",
+            "time": datetime.now(timezone.utc).isoformat(),
+        })
+
+    # POST 요청: A* 길찾기 수행
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return make_json_response({"error": "유효한 JSON 요청 본문이 필요합니다."}, 400)
+
+        try:
+            rows = int(payload.get("rows", 20))
+            cols = int(payload.get("cols", 30))
+            walls = payload.get("walls", [])
+            start = payload["start"]
+            goal = payload["goal"]
+        except (KeyError, TypeError, ValueError):
+            return make_json_response(
+                {"error": "필수 파라미터(rows, cols, walls, start, goal)가 올바르지 않습니다."},
+                400,
+            )
+
+        result = run_astar(rows, cols, walls, start, goal)
+        result["revision"] = revision
+        return make_json_response(result, 200)
+
+    return make_json_response({"error": f"지원하지 않는 HTTP 메서드입니다: {request.method}"}, 405)
